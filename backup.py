@@ -1,6 +1,7 @@
 import csv
 import io
 import os
+import re
 
 import discord
 from discord import app_commands
@@ -8,6 +9,15 @@ from discord.ext import commands
 
 from database import DB_PATH
 import database as db
+
+# Matches a leaderboard line's name + level + XP, tolerant of the medal/rank
+# prefix, markdown bold/fancy-unicode names, and the "·" separators, e.g.:
+#   🥇  **Zackary**  ·  Level 25  ·  9,112 XP
+#   `#4`  **sky mack book 13**  ·  Level 9  ·  2,195 XP
+LEADERBOARD_LINE_RE = re.compile(
+    r"\*\*(?P<name>.+?)\*\*\s*[·•|-]+\s*Level\s+(?P<level>\d+)\s*[·•|-]+\s*(?P<xp>[\d,]+)\s*XP",
+    re.IGNORECASE,
+)
 
 
 class ConfirmImportView(discord.ui.View):
@@ -168,6 +178,75 @@ class Backup(commands.Cog):
             view=view,
             ephemeral=True,
         )
+
+    @app_commands.command(
+        name="restoreleaderboard",
+        description="[Admin] Paste an old /leaderboard message to restore everyone's XP/levels from it",
+    )
+    @app_commands.describe(text="Paste the full leaderboard message content here")
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def restoreleaderboard(self, interaction: discord.Interaction, text: str):
+        await interaction.response.defer(ephemeral=True)
+
+        matches = list(LEADERBOARD_LINE_RE.finditer(text))
+        if not matches:
+            await interaction.followup.send(
+                "Couldn't find any leaderboard lines in that text. Make sure it's pasted exactly as the bot "
+                "sent it, e.g. `**Name** · Level 5 · 1,234 XP`.",
+                ephemeral=True,
+            )
+            return
+
+        guild = interaction.guild
+        updated, skipped = [], []
+
+        for m in matches:
+            raw_name = m.group("name").strip()
+            level = int(m.group("level"))
+            xp = int(m.group("xp").replace(",", ""))
+
+            # Strip the stylised/old "User 123456789012345" fallback name format
+            # so we can still match by ID even if the member's nickname changed.
+            id_fallback = re.match(r"^User\s+(\d{15,20})$", raw_name)
+            member = None
+
+            if id_fallback:
+                member = guild.get_member(int(id_fallback.group(1)))
+            else:
+                # Try exact nickname/username match first, then a loose fallback
+                # that strips stylised unicode/markdown noise for comparison.
+                member = discord.utils.find(
+                    lambda m_: m_.display_name == raw_name or m_.name == raw_name, guild.members
+                )
+                if not member:
+                    normalized = re.sub(r"[^\w\s]", "", raw_name).strip().lower()
+                    member = discord.utils.find(
+                        lambda m_: re.sub(r"[^\w\s]", "", m_.display_name).strip().lower() == normalized,
+                        guild.members,
+                    )
+
+            if member is None:
+                skipped.append(raw_name)
+                continue
+
+            db.set_user_xp(guild.id, member.id, xp, level)
+            updated.append(f"{member.mention} → Level {level}, {xp:,} XP")
+
+        embed = discord.Embed(
+            title="📥 Leaderboard Restore",
+            color=discord.Color.green() if updated else discord.Color.orange(),
+        )
+        if updated:
+            embed.add_field(name=f"Restored ({len(updated)})", value="\n".join(updated)[:1024], inline=False)
+        if skipped:
+            embed.add_field(
+                name=f"Couldn't match ({len(skipped)})",
+                value=", ".join(skipped)[:1024] + "\n*(they may have left, or their name changed -- "
+                "you can set them manually with `/setxp` if you build one, or re-paste with corrected names)*",
+                inline=False,
+            )
+
+        await interaction.followup.send(embed=embed, ephemeral=True)
 
     async def cog_app_command_error(self, interaction: discord.Interaction, error: app_commands.AppCommandError):
         if isinstance(error, app_commands.MissingPermissions):
