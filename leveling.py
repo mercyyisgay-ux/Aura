@@ -174,14 +174,8 @@ class Leveling(commands.Cog):
                 perks = LEVEL_PERK_DESCRIPTIONS.get(new_level)
                 await message.author.send(f"🔓 You also unlocked the **{role_unlocked.name}** role!" + (f" ({perks})" if perks else ""))
         except discord.Forbidden:
-            # DMs closed -- fall back to a quiet channel ping so it isn't lost
-            try:
-                await message.channel.send(
-                    f"🎉 {message.author.mention} leveled up to **level {new_level}**! "
-                    f"(Open your DMs to get this privately next time.)"
-                )
-            except discord.Forbidden:
-                pass
+            # DMs closed -- say nothing, just skip the notification entirely.
+            pass
 
     def _rank_embed(self, guild: discord.Guild, target: discord.Member) -> discord.Embed:
         xp, level = db.get_user_xp(guild.id, target.id)
