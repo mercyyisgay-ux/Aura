@@ -314,8 +314,6 @@ class Fun(commands.Cog):
             description=f"{user_a.mention} × {user_b.mention}\n\n{bar}\n**{pct}%** · {verdict}",
             color=discord.Color.from_rgb(255, 105, 180),
         )
-        if pinned:
-            embed.set_footer(text="📌 Set by an admin")
         return embed
 
     @app_commands.command(name="ship", description="Ship two members and get a compatibility score")
